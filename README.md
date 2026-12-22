@@ -1,6 +1,12 @@
-# Prowider
+<p align="center">
+  <img src="public/logo.svg" width="72" height="72" alt="Prowider logo" />
+</p>
 
-A Next.js and PostgreSQL app that collects customer service enquiries, routes each lead to three providers under strict concurrency and quota rules, handles signed payment webhooks with idempotency, and keeps provider dashboards updated automatically.
+<h1 align="center">Prowider</h1>
+
+<p align="center">
+  A Next.js and PostgreSQL app that collects customer service enquiries, routes each lead to three providers under strict concurrency and quota rules, handles signed payment webhooks with idempotency, and keeps provider dashboards updated automatically.
+</p>
 
 **Live demo:** [prowider-lead-desk-ayush.netlify.app](https://prowider-lead-desk-ayush.netlify.app)
 
