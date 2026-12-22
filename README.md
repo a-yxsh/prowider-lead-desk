@@ -42,7 +42,11 @@ Run `npm run retry-allocations` to retry pending enquiries. Run `npm run notific
 
 ## Deployment
 
-Build with `npm run build` and start with `npm start`. For a hosted Next.js deployment, provision PostgreSQL, set `DATABASE_URL` in the hosting environment and run `npm run setup` against that database before starting the app.
+For local production builds, run `npm run build` and `npm start`.
+
+For Netlify, import the GitHub repository as a new project. The included `netlify.toml` sets the build command and publish directory. Create a PostgreSQL database, set `DATABASE_URL` in Netlify's environment variables, and run `npm run setup` against that database before using the app. Netlify detects the Next.js application during the build.
+
+See [Netlify's Next.js guide](https://docs.netlify.com/build/frameworks/framework-setup-guides/nextjs/overview/).
 
 ## Incomplete assignment items
 
