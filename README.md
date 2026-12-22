@@ -46,4 +46,4 @@ Build with `npm run build` and start with `npm start`. For a hosted Next.js depl
 
 ## Incomplete assignment items
 
-Payment confirmation, webhook event history and verification, and the protected testing page are not implemented. The pending payment API cannot activate subscriptions. Notification delivery is simulated locally. The dashboard is intended for sample data in a local demonstration. No public deployment or GitHub repository has been created.
+Payment confirmation, webhook event history and verification, and the protected testing page are not implemented. The pending payment API cannot activate subscriptions. Notification delivery is simulated locally. The dashboard is intended for sample data in a local demonstration. The repository is private. No public deployment has been created.
