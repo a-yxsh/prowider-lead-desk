@@ -42,12 +42,16 @@ Run `npm run retry-allocations` to retry pending enquiries. Run `npm run notific
 
 ## Deployment
 
+Netlify deployment: [Lead Desk](https://prowider-lead-desk-ayush.netlify.app). The current Netlify project requires sign-in to view. Use sample data only.
+
 For local production builds, run `npm run build` and `npm start`.
 
 For Netlify, import the GitHub repository as a new project. The included `netlify.toml` sets the build command and publish directory. Create a PostgreSQL database, set `DATABASE_URL` in Netlify's environment variables, and run `npm run setup` against that database before using the app. Netlify detects the Next.js application during the build.
+
+The deployed project uses Netlify Database. Its migration lives in `netlify/database/migrations` and is applied during deployment. The application reads `NETLIFY_DB_URL` when `DATABASE_URL` is unset. A CLI deployment can be made with `npx netlify-cli deploy --prod --context production` after linking the project.
 
 See [Netlify's Next.js guide](https://docs.netlify.com/build/frameworks/framework-setup-guides/nextjs/overview/).
 
 ## Incomplete assignment items
 
-Payment confirmation, webhook event history and verification, and the protected testing page are not implemented. The pending payment API cannot activate subscriptions. Notification delivery is simulated locally. The dashboard is intended for sample data in a local demonstration. The repository is private. No public deployment has been created.
+Payment confirmation, webhook event history and verification, and the protected testing page are not implemented. The pending payment API cannot activate subscriptions. Notification delivery is simulated locally. The dashboard is intended for sample data in a local demonstration. The repository is private. The deployed Netlify project currently requires sign-in.

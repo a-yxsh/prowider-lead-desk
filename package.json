@@ -11,10 +11,11 @@
     "retry-allocations": "node scripts/retry-allocations.mjs"
   },
   "dependencies": {
+    "@netlify/database": "^2.0.6",
     "next": "latest",
+    "pg": "^8.13.0",
     "react": "latest",
-    "react-dom": "latest",
-    "pg": "^8.13.0"
+    "react-dom": "latest"
   },
   "type": "module"
 }

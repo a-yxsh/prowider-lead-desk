@@ -26,3 +26,5 @@ article p { margin: 6px 0; }
 @media (max-width: 480px) { header { align-items: flex-start; flex-direction: column; } }
 
 .pending-title { margin-top: 24px; }
+
+.demo-note { color: #626b75; font-size: 14px; margin: 0 0 16px; }

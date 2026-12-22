@@ -3,5 +3,5 @@ export const metadata = { title: 'Lead Desk', description: 'Service enquiries an
 export default function Layout({ children }) {
   return <html lang="en"><body><header><strong>Lead Desk</strong><nav>
     <a href="/request-service">Request service</a><a href="/dashboard">Dashboard</a>
-  </nav></header><main>{children}</main></body></html>;
+  </nav></header><main><p className="demo-note">Demo only. Please use sample customer details.</p>{children}</main></body></html>;
 }
