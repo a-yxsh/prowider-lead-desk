@@ -1,6 +1,7 @@
 {
-  "name": "lead-desk",
+  "name": "prowider-lead-desk",
   "version": "1.0.0",
+  "description": "Lead intake, 3-provider round-robin distribution, signed payment webhooks, and live dashboard.",
   "private": true,
   "scripts": {
     "dev": "next dev",

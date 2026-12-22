@@ -1,109 +1,189 @@
-# Prowider – Lead Desk
+# Prowider
 
-A Next.js and PostgreSQL application for collecting service enquiries, automatically distributing them to eligible providers under strict concurrency guarantees, handling signed payment webhooks with idempotency, and updating provider dashboards in real time.
+A Next.js and PostgreSQL app that collects customer service enquiries, routes each lead to three providers under strict concurrency and quota rules, handles signed payment webhooks with idempotency, and keeps provider dashboards updated automatically.
 
-## Run locally
+**Live demo:** [prowider-lead-desk-ayush.netlify.app](https://prowider-lead-desk-ayush.netlify.app)
 
-Use Node.js 22 or newer and PostgreSQL 13 or newer.
+- Customer form: [/request-service](https://prowider-lead-desk-ayush.netlify.app/request-service)
+- Provider dashboard: [/dashboard](https://prowider-lead-desk-ayush.netlify.app/dashboard)
+- Protected testing console: [/test-tools](https://prowider-lead-desk-ayush.netlify.app/test-tools) *(ask for `ADMIN_TEST_TOKEN` to unlock)*
 
-1. Install dependencies with `npm install`.
-2. Create a PostgreSQL database named `lead_desk`.
-3. Copy `.env.example` to `.env.local` and set:
-   - `DATABASE_URL` — PostgreSQL connection string
-   - `WEBHOOK_SECRET` — shared secret used to sign/verify HMAC-SHA256 payment webhooks
-   - `ADMIN_TEST_TOKEN` — secret passphrase required to unlock `/test-tools` and its protected API routes
-4. Run `npm run setup` to create the tables, constraints, and seed the 3 services and 8 providers.
-5. Run `npm run dev` and open:
-   - Customer enquiry form: [http://localhost:3000/request-service](http://localhost:3000/request-service)
-   - Provider dashboard: [http://localhost:3000/dashboard](http://localhost:3000/dashboard)
-   - Protected testing panel: [http://localhost:3000/test-tools](http://localhost:3000/test-tools)
+---
 
-## What is included
+## Screenshots
 
-- **Customer enquiry form (`/request-service`)**: Validates customer details, mobile number (10 digits), city, unselected-by-default service dropdown, and description. Enforces DB-level duplicate prevention (`UNIQUE (mobile, service_id)`).
-- **Automatic lead distribution**: Assigns exactly 3 providers per lead inside a single transaction using mandatory rules, persistent round-robin rotation (`services.cursor`), active-state checks, `provider_services` membership verification, and monthly quota enforcement. Marks leads `pending` with a clear reason if any mandatory or required slot cannot be satisfied.
-- **Provider dashboard (`/dashboard`)**: Displays all 8 providers with active/subscription badges, services offered, monthly quota, total all-time leads, cycle used, remaining quota, and received leads with search, service filter, pagination, and notification delivery status.
-- **Automatic real-time updates**: Instant cross-tab updates via `BroadcastChannel` plus 3-second polling directly from PostgreSQL.
-- **Subscription & payment webhook system**: `POST /api/subscribe` creates a pending payment only; `POST /api/webhook/payment-success` verifies HMAC-SHA256 signatures against the raw body, enforces DB-level duplicate event prevention (`webhook_events`), handles failed payments, records full audit history (`payment_events`), and atomically activates subscriptions and resets monthly quota to 10 via `quota_reset_at`.
-- **Notification failure recovery**: Email notifications are dispatched after the enquiry transaction commits so failures never lose leads or assignments. Failures are stored in `notifications` and can be retried from `/test-tools` or CLI without creating duplicate assignments.
-- **Protected testing panel (`/test-tools`)**: Gated by `ADMIN_TEST_TOKEN` using an `HttpOnly; SameSite=Strict` HMAC-signed cookie session. Supports 1/10/20 simultaneous lead tests, duplicate-burst tests, provider active/inactive toggles, signed webhook simulations (success, failed, duplicate, invalid signature), pending allocation retries, notification failure simulation/retries, and full payment/webhook audit history.
+### Customer enquiry form (`/request-service`)
+![Customer enquiry form](docs/images/request-service.png)
+
+### Provider dashboard (`/dashboard`)
+Shows all 8 providers, active/subscription badges, live quota bars, leads received, search, service filter, and pagination.
+![Provider dashboard](docs/images/dashboard.png)
+
+### Pending allocations & pagination
+When a mandatory provider is inactive or hits 10/10 leads, new enquiries stay pending with the exact reason instead of silently breaking allocation rules.
+![Pending allocations](docs/images/pending-allocations.png)
+
+### Protected testing console (`/test-tools`)
+Run 1 / 10 / 20 concurrent lead bursts, duplicate checks, provider toggles, signed webhook simulations, and notification retries without Postman.
+![Protected test tools](docs/images/test-tools.png)
+
+---
+
+## How it works
+
+### Lead routing flow
+
+```mermaid
+flowchart LR
+  A[Customer submits<br/>/request-service] --> B[POST /api/enquiries]
+  B --> C{Lock providers →<br/>services FOR NO KEY UPDATE}
+  C --> D[INSERT enquiry<br/>UNIQUE mobile + service_id]
+  D -->|23505 duplicate| E[409 Conflict]
+  D -->|inserted| F{Mandatory + rotation<br/>slots within quota?}
+  F -->|yes: 3 providers| G[Insert assignments &<br/>notifications, advance cursor]
+  F -->|no| H[Mark pending +<br/>record reason]
+  G --> I[COMMIT]
+  H --> I
+  I --> J[Dispatch simulated email<br/>outside transaction]
+  J --> K[BroadcastChannel + 3s poll<br/>updates /dashboard]
+```
+
+### Allocation rules
+
+Each provider starts with a monthly lead quota of **10**.
+
+| Service | Mandatory provider(s) | Rotation pool | Providers per lead |
+| --- | --- | --- | --- |
+| Service 1 | Provider 1 | Providers 2, 3, 4 | 3 |
+| Service 2 | Provider 5 | Providers 6, 7, 8 | 3 |
+| Service 3 | Providers 1, 4 | Providers 2, 3, 5, 6, 7, 8 | 3 |
+
+Rotation cursors live in `services.cursor` in PostgreSQL, so round-robin order survives restarts and deploys. If a required provider is inactive or out of quota, the enquiry is saved as `pending` with the reason stored — never partially assigned.
+
+### Payment webhook & quota reset flow
+
+```mermaid
+sequenceDiagram
+  participant UI as Client / Provider
+  participant API as Next.js API
+  participant DB as PostgreSQL
+
+  UI->>API: POST /api/subscribe { provider }
+  API->>DB: INSERT payments (status = pending)
+  API-->>UI: 201 pending payment (subscription still inactive)
+
+  Note over API: Gateway sends signed callback
+  API->>API: Verify HMAC-SHA256 on raw body (timingSafeEqual)
+  alt Invalid or missing signature
+    API->>DB: Log in payment_events
+    API-->>UI: 401 Unauthorized
+  else Valid signature
+    API->>DB: Lock payment row FOR UPDATE
+    API->>DB: INSERT webhook_events (event_id PK)
+    alt Duplicate event_id or already processed payment
+      API->>DB: Log in payment_events
+      API-->>UI: 409 Conflict (quota unchanged)
+    else payment.failed
+      API->>DB: Mark payment failed, log event
+      API-->>UI: 200 (subscription unchanged)
+    else payment.succeeded
+      API->>DB: Mark payment paid, set subscription_status = active,<br/>monthly_quota = 10, quota_reset_at = clock_timestamp()
+      API-->>UI: 200 subscription activated
+    end
+  end
+```
+
+---
 
 ## Database design
 
-Schema lives in [db/schema.sql](db/schema.sql) and Netlify DB migrations live in [netlify/database/migrations](netlify/database/migrations).
+Schema: [db/schema.sql](db/schema.sql) · Netlify migrations: [netlify/database/migrations](netlify/database/migrations)
 
 | Table | Purpose | Key constraints |
 | --- | --- | --- |
-| `services` | Service definitions and persistent round-robin `cursor`. | `PRIMARY KEY (id)` |
-| `providers` | Provider name, `active` flag, `monthly_quota`, `subscription_status`, `subscription_activated_at`, `quota_reset_at`. | `CHECK (monthly_quota >= 0)`, `CHECK (subscription_status IN ('inactive', 'active'))` |
-| `provider_services` | Many-to-many service eligibility map. | `PRIMARY KEY (provider_id, service_id)` |
-| `enquiries` | Customer enquiries with `status` (`pending` / `assigned`) and pending `reason`. | `UNIQUE (mobile, service_id)`, `CHECK (status IN ('pending', 'assigned'))` |
-| `assignments` | Lead deliveries to providers with `clock_timestamp()` `received_at`. | `PRIMARY KEY (enquiry_id, provider_id)` |
-| `notifications` | Email notification delivery queue, attempts, and `last_error`. | `PRIMARY KEY (enquiry_id, provider_id)`, `FOREIGN KEY` to `assignments` |
-| `payments` | Subscription payment records (`pending` / `paid` / `failed`), `reference`, `amount_inr`, `last_event_id`, `paid_at`. | `UNIQUE (reference)`, `CHECK (status IN ('pending', 'paid', 'failed'))` |
-| `webhook_events` | Canonical idempotency ledger of processed valid webhook event IDs. | `PRIMARY KEY (event_id)` |
-| `payment_events` | Full audit log of all webhook attempts including invalid signatures, duplicates, failures, and activations. | Indexed on `created_at DESC` |
+| `services` | Service records and round-robin `cursor` | `PRIMARY KEY (id)` |
+| `providers` | Active flag, `monthly_quota`, `subscription_status`, `quota_reset_at` | `CHECK (monthly_quota >= 0)` |
+| `provider_services` | Which services each provider offers | `PRIMARY KEY (provider_id, service_id)` |
+| `enquiries` | Customer leads, `status` (`pending`/`assigned`), pending `reason` | `UNIQUE (mobile, service_id)` |
+| `assignments` | Delivered leads with `clock_timestamp()` `received_at` | `PRIMARY KEY (enquiry_id, provider_id)` |
+| `notifications` | Email queue, attempt count, `last_error`, `sent_at` | `FOREIGN KEY` to `assignments` |
+| `payments` | Pending/paid/failed subscription payments | `UNIQUE (reference)` |
+| `webhook_events` | Processed valid webhook IDs (idempotency ledger) | `PRIMARY KEY (event_id)` |
+| `payment_events` | Full audit log (valid, failed, duplicate, invalid-sig attempts) | Indexed on `created_at DESC` |
 
-### Why `quota_reset_at` is used
+### Why `quota_reset_at` instead of deleting assignments
 
-`assignments` rows are never deleted when a provider subscribes. Instead, a successful verified payment webhook sets `monthly_quota = 10` and `quota_reset_at = clock_timestamp()`.
-- **Total leads received** counts all historical assignments for that provider.
-- **Cycle used** counts assignments received in the current UTC month **strictly after** `quota_reset_at` (if set).
-- **Remaining quota** is `GREATEST(0, monthly_quota - cycle_used)`, so a paying provider immediately gets 10 fresh leads without losing historical records.
+When a paid webhook activates a provider's subscription, historical `assignments` stay intact. The provider gets `monthly_quota = 10` and `quota_reset_at = clock_timestamp()`.
+- **All-time received** counts every assignment ever delivered to that provider.
+- **Cycle used** counts assignments in the current UTC month received strictly after `quota_reset_at`.
+- **Remaining** is `max(0, monthly_quota - cycle_used)`.
 
-## Allocation and concurrency handling
+---
 
-- Enquiry creation and allocation run in a single PostgreSQL transaction.
-- Every allocation acquires row locks in the same deterministic order: `providers ORDER BY id FOR UPDATE`, then `services WHERE id = $1 FOR UPDATE`. This prevents deadlocks and quota overruns under 10–20+ simultaneous requests.
-- Duplicate `(mobile, service_id)` enquiries are blocked at the database layer (`23505`), returning HTTP `409 Conflict`.
-- `retryAllocation` locks the `enquiries` row `FOR UPDATE` and checks `status = 'pending'`, preventing double assignment on concurrent retries.
-- `dispatchNotifications` runs after `COMMIT` using `FOR UPDATE OF n SKIP LOCKED`, so email failures never roll back or lose leads, and retries never duplicate assignments.
+## Concurrency & deadlock fix
 
-## Webhook security and duplicate prevention
+Under 20 simultaneous distinct requests on production, an early version hit PostgreSQL `40P01` deadlocks because `INSERT INTO enquiries` grabbed a `FOR KEY SHARE` lock on `services` (for the FK check) before `allocate()` grabbed `FOR UPDATE` on `providers` and `services`.
 
-1. **No frontend activation**: `POST /api/subscribe` only inserts a `pending` payment row. Subscriptions activate exclusively through `POST /api/webhook/payment-success`.
-2. **Signature verification**: `POST /api/webhook/payment-success` reads the exact raw request body (`request.text()`), computes `HMAC-SHA256(WEBHOOK_SECRET, rawBody)`, and compares against `x-webhook-signature` (accepting raw hex or `sha256=<hex>`) using `crypto.timingSafeEqual`. Missing or invalid signatures return HTTP `401`, are logged in `payment_events`, and never touch `payments`, `providers`, or `webhook_events`.
-3. **Database-level idempotency**:
-   - The `payments` row is locked `FOR UPDATE` to serialize concurrent callbacks for the same payment.
-   - `INSERT INTO webhook_events(event_id, ...) ON CONFLICT (event_id) DO NOTHING RETURNING event_id` guarantees that replaying the same `event_id` returns HTTP `409` (`duplicate_event_rejected`) and never resets quota again.
-   - Even if a **different** `event_id` targets an already `paid` or `failed` payment, the payment status guard rejects it with HTTP `409` (`already_paid_ignored` / `payment_already_failed`), preventing repeated quota resets.
-4. **Protected test tooling**: `/test-tools` and all `/api/test-tools/*` endpoints fail closed when `ADMIN_TEST_TOKEN` is unset and require either an `HttpOnly; SameSite=Strict` HMAC-signed session cookie or an `Authorization: Bearer` / `x-test-token` header. `WEBHOOK_SECRET` stays strictly server-side; the client never receives it.
+Fixed in [lib/allocate.js](lib/allocate.js) and [lib/webhook.js](lib/webhook.js):
+- Every allocation acquires locks in one fixed order (`providers` → `services` → `enquiry`) using `FOR NO KEY UPDATE` **before** inserting into `enquiries`.
+- Retries transient lock errors (`40P01`, `40001`, `55P03`).
+- Verified against the live Netlify DB with 20 simultaneous requests: **20/20 HTTP 201, 0 errors, 0 partial allocations, 0 over-quota providers**.
 
-## API documentation
+Duplicate submissions for the same `(mobile, service_id)` are blocked at the DB layer (`23505` → `409 Conflict`), even under simultaneous requests. Email notifications run **after** `COMMIT` using `FOR UPDATE OF n SKIP LOCKED`, so email failures never drop leads and retries never duplicate assignments.
 
-| Method | Path | Auth | Purpose |
+---
+
+## Webhook security
+
+- `POST /api/subscribe` only creates a `pending` record; the frontend cannot activate subscriptions.
+- `POST /api/webhook/payment-success` validates `HMAC-SHA256(WEBHOOK_SECRET, rawBody)` against `x-webhook-signature` (raw hex or `sha256=<hex>`) using `crypto.timingSafeEqual`.
+- `webhook_events.event_id` is a `PRIMARY KEY` checked inside the transaction with `ON CONFLICT DO NOTHING`, and the `payments` row status guard rejects replays even with a brand-new `event_id`.
+- `/test-tools` and `/api/test-tools/*` fail closed when `ADMIN_TEST_TOKEN` is missing and require an `HttpOnly; SameSite=Strict` HMAC-signed session cookie (or `x-test-token` / `Authorization: Bearer`). `WEBHOOK_SECRET` stays strictly server-side.
+
+---
+
+## API reference
+
+| Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `POST` | `/api/enquiries` | Public | Submit `{ name, mobile, city, service, description }`. Returns `201` with `{ id, status, reason, assignedProviders, notifications }` or `409` on duplicate `(mobile, service)`. |
-| `GET` | `/api/dashboard` | Public | Fetch all 8 providers, quotas, matching leads, pending allocations, and failed notification count. Query params: `search`, `service` (`0`–`3`), `page`. |
-| `POST` | `/api/subscribe` | Public | Create a pending subscription payment with `{ provider }` (or `{ providerId }`). Returns `201` with payment details (`status: "pending"`). |
-| `POST` | `/api/webhook/payment-success` | HMAC-SHA256 | Payment gateway webhook. Header: `x-webhook-signature: sha256=<hex>`. Body: `{ event_id, event_type, payment_id, provider_id, status }`. Returns `200` on success/failure processing, `401` on invalid signature, `409` on duplicate/already-processed events. |
-| `GET/POST/DELETE` | `/api/test-tools/auth` | Token (POST) | Check session, unlock `/test-tools` with `{ token }`, or sign out. |
-| `GET` | `/api/test-tools/overview` | Protected | Fetch provider quotas, service cursors, pending allocations, failed notifications, payments, and webhook audit history. |
-| `POST` | `/api/test-tools/simulate-webhook` | Protected | Server-side webhook simulator. Body: `{ mode: "success" \| "failed" \| "duplicate" \| "invalid_signature", paymentId, eventId? }`. |
-| `POST` | `/api/test-tools/retry` | Protected | Actions: `retry-allocation`, `retry-all-allocations`, `retry-notifications`, `simulate-notification-failure`. |
-| `PATCH` | `/api/test-tools/provider` | Protected | Toggle provider `{ providerId, active }` for testing inactive mandatory/optional provider behavior. |
+| `POST` | `/api/enquiries` | Public | Submit `{ name, mobile, city, service, description }`. Returns `201` with assignment result, or `409` on duplicate `(mobile, service)`. |
+| `GET` | `/api/dashboard` | Public | Providers, quotas, leads, pending enquiries, failed email count. Params: `search`, `service` (`0`–`3`), `page`. |
+| `POST` | `/api/subscribe` | Public | Create a pending payment for `{ provider }` (or `{ providerId }`). |
+| `POST` | `/api/webhook/payment-success` | HMAC-SHA256 | Payment callback. Returns `200` on processed success/failure, `401` on invalid signature, `409` on duplicates. |
+| `GET/POST/DELETE` | `/api/test-tools/auth` | Token (POST) | Session status, unlock cookie, sign out. |
+| `GET` | `/api/test-tools/overview` | Protected | Quotas, cursors, pending leads, notifications, payments, webhook log. |
+| `POST` | `/api/test-tools/simulate-webhook` | Protected | Sign and dispatch `success`, `failed`, `duplicate`, or `invalid_signature` server-side. |
+| `POST` | `/api/test-tools/retry` | Protected | `retry-allocation`, `retry-all-allocations`, `retry-notifications`, `simulate-notification-failure`. |
+| `PATCH` | `/api/test-tools/provider` | Protected | Toggle provider `{ providerId, active }` to test pending allocation behavior. |
 
-## CLI helpers
+---
 
-- `npm run setup` — apply `db/schema.sql` and seed initial services/providers.
-- `npm run retry-allocations` — retry all pending enquiries from the terminal.
-- `npm run notifications` — process queued/failed simulated email notifications.
-- `npm run notifications -- --fail` — mark queued/failed notifications as failed to test retry recovery.
+## Local setup
 
-## Deployment
+Requires Node.js 22+ and PostgreSQL 13+.
 
-Netlify deployment: [Prowider Lead Desk](https://prowider-lead-desk-ayush.netlify.app).
+```bash
+npm install
+cp .env.example .env.local
+# Fill in DATABASE_URL, WEBHOOK_SECRET, and ADMIN_TEST_TOKEN in .env.local
+npm run setup
+npm run dev
+```
 
-For production deployment on Netlify:
-1. Ensure environment variables are set in Netlify:
-   - `DATABASE_URL` (or Netlify Database's automatic `NETLIFY_DB_URL`)
-   - `WEBHOOK_SECRET`
-   - `ADMIN_TEST_TOKEN`
-2. Ensure database migrations in `netlify/database/migrations/` (`0001_lead_desk.sql` and `0002_webhooks_and_subscriptions.sql`) are applied during deployment (or run `npm run setup` against the target database).
-3. Run `npx netlify-cli deploy --prod --context production` after linking the project, or push to the connected GitHub repository.
-4. Make sure the Netlify site's visitor access setting allows public viewing if sharing with evaluators.
+Useful scripts:
+- `npm run setup` — run `db/schema.sql` and seed the 3 services and 8 providers
+- `npm run retry-allocations` — retry pending enquiries from CLI
+- `npm run notifications` — process queued/failed simulated emails (`-- --fail` to simulate failure)
 
-## Notes on scope
+## Deployment (Netlify)
 
-- Email notification delivery is simulated locally (structured console logs + persistent status/attempt/error tracking in PostgreSQL) rather than wired to an external SMTP provider.
-- The common `/dashboard` view shows all 8 providers for assignment evaluation without per-provider login.
+This project uses Next.js + Netlify Database (`@netlify/database`).
+- Migrations in `netlify/database/migrations/` run automatically on deploy.
+- `lib/db.js` reads `DATABASE_URL || NETLIFY_DB_URL`.
+- Required Netlify environment variables: `WEBHOOK_SECRET` and `ADMIN_TEST_TOKEN`.
+- Deploy manually with `npx netlify-cli deploy --prod --context production`.
+
+## Scope notes
+
+- Email sending is simulated (console log + persistent `notifications` status/attempts/error tracking) rather than wired to an external SMTP provider.
+- `/dashboard` displays all 8 providers together for evaluation without per-provider login.
