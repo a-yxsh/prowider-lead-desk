@@ -1,0 +1,20 @@
+{
+  "name": "lead-desk",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "setup": "node scripts/setup.cjs",
+    "notifications": "node scripts/notifications.cjs",
+    "retry-allocations": "node scripts/retry-allocations.mjs"
+  },
+  "dependencies": {
+    "next": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "pg": "^8.13.0"
+  },
+  "type": "module"
+}
